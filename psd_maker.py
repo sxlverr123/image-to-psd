@@ -14,17 +14,17 @@ def _bootstrap():
         print("Installing missing packages: " + ", ".join(need))
         cmd = [sys.executable, "-m", "pip", "install", *need]
         if subprocess.call(cmd) != 0 and sys.platform != "win32":
-            subprocess.check_call(cmd + ["--break-system-packages"])   # PEP 668 workaround
+            subprocess.check_call(cmd + ["--break-system-packages"])
 
 
 _bootstrap()
 
-import numpy as np  # noqa: E402
-from PIL import Image, ImageFilter, ImageOps  # noqa: E402
+import numpy as np
+from PIL import Image, ImageFilter, ImageOps
 
 try:
     import cv2
-except Exception:  # optional
+except Exception:
     cv2 = None
 
 Image.MAX_IMAGE_PIXELS = None
@@ -32,7 +32,7 @@ Image.MAX_IMAGE_PIXELS = None
 NORM, MUL, SCRN, LLIT = b"norm", b"mul ", b"scrn", b"lLit"
 
 
-#  Model: layers and groups (lists always run from BOTTOM to TOP)
+# layers and groups (lists always run from bottom to top)
 class Layer:
     def __init__(self, name, rgb, alpha=None, blend=NORM, opacity=100, visible=True):
         self.name = name
@@ -52,8 +52,7 @@ class Group:
     def __init__(self, name, children, visible=True, opened=True):
         self.name, self.children, self.visible, self.opened = name, children, visible, opened
 
-
-#  PSD writer (Adobe format v1, RGB 8-bit, per-layer alpha channel)
+#  psd writer (adobe format v1, RGB 8-bit, per-layer alpha channel)
 def _pascal(name):
     b = name.encode("latin-1", "replace")[:255]
     s = bytes([len(b)]) + b
@@ -127,7 +126,7 @@ def write_psd(path, canvas, items, compress=True):
         f.write(struct.pack(">I", 0))          # color mode data
         f.write(struct.pack(">I", 0))          # image resources
         f.write(struct.pack(">I", len(lm)) + lm)
-        f.write(struct.pack(">H", 0))          # uncompressed composite (max compatibility)
+        f.write(struct.pack(">H", 0))          # uncompressed composite
         f.write(np.ascontiguousarray(canvas.transpose(2, 0, 1)).tobytes())
 
 
@@ -354,11 +353,11 @@ def build_items(img, methods, with_original=True, **opts):
         items += groups[0][1]
     else:
         gs = [Group(t, ls, visible=(i == 0), opened=(i == 0)) for i, (t, ls) in enumerate(groups)]
-        items += gs[::-1]          # the first group ends up on top of the Layers panel
+        items += gs[::-1]          # the first group ends up on top of the layers panel
     return items, notes
 
 
-#  Logo / image replacement
+#  image replacement
 def _load_rgba(path):
     return np.asarray(ImageOps.exif_transpose(Image.open(path)).convert("RGBA"))
 
@@ -577,118 +576,451 @@ def _count(items):
     return sum(_count(i.children) if isinstance(i, Group) else 1 for i in items)
 
 
-#  Graphical interface (tkinter)
+#  interface (tkinter)
 def run_gui():
+    import json
     import queue
     import threading
     import tkinter as tk
     from tkinter import filedialog, ttk
+    from tkinter import font as tkfont
 
-    modes = [("PSD only (1 layer)", "flat"),
-             ("Everything: subject + tones + colors + lines", "all"),
-             ("Subject / background", "subject"),
-             ("Tones: shadows, midtones, highlights", "tones"),
-             ("Dominant colors", "colors"),
-             ("Red / Green / Blue channels", "channels"),
-             ("Frequencies: color + texture", "frequency"),
-             ("Lines (outlines)", "edges"),
-             ("Replace logo / image", "replace")]
+    if sys.platform == "win32":                       # crisp text on high-DPI screens
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+
+    LIGHT = dict(bg="#F4F5F7", card="#FFFFFF", border="#E3E5EA", text="#1B1F27", muted="#6B7280",
+                 accent="#4F46E5", hover="#4338CA", on_accent="#FFFFFF", tile_sel="#EEF2FF",
+                 field="#F3F4F6", off="#CBD5E1", ok="#15803D", err="#DC2626", warn="#B45309",
+                 disabled="#A5A8F0")
+    DARK = dict(bg="#0E1014", card="#171A21", border="#262B36", text="#E8EAF0", muted="#8B93A3",
+                accent="#6366F1", hover="#818CF8", on_accent="#FFFFFF", tile_sel="#1F2347",
+                field="#1D212B", off="#3A4150", ok="#4ADE80", err="#F87171", warn="#FBBF24",
+                disabled="#3C3F73")
+    MODES = [("flat", "PSD only", "One editable layer"),
+             ("all", "Everything", "Subject, tones, colors, lines"),
+             ("subject", "Subject", "Cut-out + background"),
+             ("tones", "Tones", "Shadows, mids, highlights"),
+             ("colors", "Colors", "One layer per color"),
+             ("channels", "Channels", "Red, green, blue"),
+             ("frequency", "Frequencies", "Color + texture"),
+             ("edges", "Lines", "Outlines layer"),
+             ("replace", "Replace logo", "Find a logo or image anywhere and swap it")]
+    IMGTYPES = [("Images", "*.jpg *.jpeg *.png *.webp *.tif *.tiff *.bmp *.psd"), ("All files", "*.*")]
+    cfg_path = os.path.join(os.path.expanduser("~"), ".psd_maker_gui.json")
+
+    def load_dark():
+        try:
+            with open(cfg_path, encoding="utf-8") as fh:
+                return json.load(fh).get("theme") == "dark"
+        except Exception:
+            return False
+
+    def save_dark(dark):
+        try:
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump({"theme": "dark" if dark else "light"}, fh)
+        except Exception:
+            pass
+
     root = tk.Tk()
     root.title("PSD Maker")
-    files, q = [], queue.Queue()
-    lbl = tk.StringVar(value="No photo selected")
-    mode = tk.StringVar(value=modes[0][0])
-    kvar, orig = tk.IntVar(value=6), tk.BooleanVar(value=True)
-    flatc, outdir = tk.BooleanVar(value=False), tk.StringVar(value="")
-    oldp, newp, thr = tk.StringVar(value=""), tk.StringVar(value=""), tk.DoubleVar(value=0.62)
-    full = {}
-    imgtypes = [("Images", "*.jpg *.jpeg *.png *.webp *.tif *.tiff *.bmp *.psd"), ("All files", "*.*")]
+    sc = max(1.0, root.winfo_fpixels("1i") / 96.0)
 
+    def S(v):
+        return int(round(v * sc))
+
+    fams = set(tkfont.families(root))
+    FAM = next((f for f in ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", "Noto Sans", "DejaVu Sans", "Arial") if f in fams), "Helvetica")
+    MONO = next((f for f in ("Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Courier New") if f in fams), "Courier")
+
+    def F(size, bold=False):
+        return (FAM, size, "bold") if bold else (FAM, size)
+
+    class FlatButton(tk.Label):
+        """Flat, hover-aware button (a Label, so colors work on every OS)."""
+
+        def __init__(self, master, text, command, bg, fg, hover, font, ghost=False, **kw):
+            kw.setdefault("padx", S(16))
+            kw.setdefault("pady", S(8))
+            super().__init__(master, text=text, bg=bg, fg=fg, font=font, cursor="hand2",
+                             highlightthickness=1 if ghost else 0, highlightbackground=T["border"], **kw)
+            self._bg, self._hover, self._cmd, self._on = bg, hover, command, True
+            self.bind("<Enter>", lambda e: self._on and self.config(bg=self._hover))
+            self.bind("<Leave>", lambda e: self.config(bg=self._bg if self._on else T["disabled"]))
+            self.bind("<Button-1>", lambda e: self._cmd() if self._on else None)
+
+        def set_state(self, on, text=None):
+            self._on = on
+            self.config(bg=self._bg if on else T["disabled"], cursor="hand2" if on else "arrow")
+            if text is not None:
+                self.config(text=text)
+
+    class Toggle(tk.Canvas):
+        """Small pill switch bound to a BooleanVar."""
+
+        def __init__(self, master, var):
+            super().__init__(master, width=S(42), height=S(24), bg=T["card"], highlightthickness=0, cursor="hand2")
+            self.var = var
+            self.bind("<Button-1>", self._click)
+            self._draw()
+
+        def _click(self, _e):
+            self.var.set(not self.var.get())
+            self._draw()
+
+        def _draw(self):
+            on = self.var.get()
+            w, h, c = S(42), S(24), (T["accent"] if on else T["off"])
+            self.delete("all")
+            self.create_oval(0, 0, h, h, fill=c, outline="")
+            self.create_oval(w - h, 0, w, h, fill=c, outline="")
+            self.create_rectangle(h // 2, 0, w - h // 2, h, fill=c, outline="")
+            x = w - h + S(3) if on else S(3)
+            self.create_oval(x, S(3), x + h - S(6), h - S(3), fill="#FFFFFF", outline="")
+
+    T = {}
+    state = {"dark": load_dark(), "busy": False, "last": None}
+    files, full = [], {}
+    mode = tk.StringVar(value="flat")
+    kvar, orig, flatc = tk.IntVar(value=6), tk.BooleanVar(value=True), tk.BooleanVar(value=False)
+    outdir, oldname, newname = tk.StringVar(value=""), tk.StringVar(value=""), tk.StringVar(value="")
+    thr = tk.DoubleVar(value=0.62)
+    q, loglines, ui = queue.Queue(), [], {}
+
+    def short(path, n=30):
+        b = os.path.basename(path.rstrip("/\\")) or path
+        return b if len(b) <= n else b[:n - 1] + "…"
+
+    # log
+    def log_add(text, tag="plain", remember=True):
+        if remember:
+            loglines.append((text, tag))
+        lg = ui.get("log")
+        if lg is None:
+            return
+        lg.config(state="normal")
+        lg.insert("end", text + "\n", tag)
+        lg.see("end")
+        lg.config(state="disabled")
+
+    # actions
     def pick():
-        sel = filedialog.askopenfilenames(filetypes=imgtypes)
+        sel = filedialog.askopenfilenames(title="Choose photos", filetypes=IMGTYPES)
         if sel:
             files[:] = sel
-            lbl.set("%d photo(s): %s" % (len(sel), os.path.basename(sel[0])))
+            refresh_photos()
 
     def pick_to(var, key):
-        p = filedialog.askopenfilename(filetypes=imgtypes)
+        p = filedialog.askopenfilename(title="Choose image", filetypes=IMGTYPES)
         if p:
             var.set(os.path.basename(p))
             full[key] = p
+            refresh_options()
 
     def pick_out():
-        d = filedialog.askdirectory()
+        d = filedialog.askdirectory(title="Output folder")
         if d:
             outdir.set(d)
+            refresh_options()
 
-    def work(m):
-        rep = None
-        if m == "replace":
-            if not (full.get("old") and full.get("new")):
-                q.put("Choose both the image to find and the new image.")
-                q.put(None)
-                return
-            rep, m = [(full["old"], full["new"])], "flat"
-        for p in files:
+    def select(key):
+        mode.set(key)
+        refresh_modes()
+        refresh_options()
+
+    def open_folder():
+        p = state["last"]
+        if not p:
+            return
+        d = os.path.dirname(os.path.abspath(p))
+        try:
+            if sys.platform == "win32":
+                os.startfile(d)
+            elif sys.platform == "darwin":
+                subprocess.call(["open", d])
+            else:
+                subprocess.call(["xdg-open", d])
+        except Exception:
+            pass
+
+    def toggle_theme():
+        state["dark"] = not state["dark"]
+        save_dark(state["dark"])
+        build()
+
+    def set_busy(on):
+        state["busy"] = on
+        btn, bar = ui.get("btn"), ui.get("bar")
+        if btn is not None:
+            btn.set_state(not on, "Working…" if on else "Create PSD")
+        if bar is not None:
+            bar.start(14) if on else bar.stop()
+
+    def work(paths, a, out):
+        for p in paths:
             try:
-                o = os.path.join(outdir.get(), os.path.splitext(os.path.basename(p))[0] + ".psd") if outdir.get() else None
-                o, items = convert(p, o, m, k=kvar.get(), flat_colors=flatc.get(), with_original=orig.get(),
-                                   log=lambda s: q.put(s), replace=rep, threshold=thr.get())
-                q.put("OK  %s (%d layers)" % (o, _count(items)))
+                o = os.path.join(out, os.path.splitext(os.path.basename(p))[0] + ".psd") if out else None
+                o, items = convert(p, o, a["method"], k=a["k"], flat_colors=a["flat_colors"],
+                                   with_original=a["with_original"], log=lambda s: q.put(("log", s)),
+                                   replace=a["replace"], threshold=a["threshold"])
+                q.put(("ok", "Saved  %s  (%d layers)" % (o, _count(items)), o))
             except Exception as e:
-                q.put("ERROR %s: %s" % (os.path.basename(p), e))
-        q.put(None)
+                q.put(("err", "%s: %s" % (os.path.basename(p), e)))
+        q.put(("done",))
 
     def go():
+        if state["busy"]:
+            return
         if not files:
             pick()
-        if files:
-            btn.config(state="disabled")
-            log.delete("1.0", "end")
-            threading.Thread(target=work, args=(dict(modes)[mode.get()],), daemon=True).start()
+        if not files:
+            return
+        m, rep = mode.get(), None
+        if m == "replace":
+            if not (full.get("old") and full.get("new")):
+                log_add("Choose both the image to find and the new image.", "warn")
+                return
+            rep, m = [(full["old"], full["new"])], "flat"
+        try:
+            k = int(kvar.get())
+        except Exception:
+            k = 6
+        try:
+            th = round(float(thr.get()), 2)
+        except Exception:
+            th = 0.62
+        a = dict(method=m, k=k, flat_colors=bool(flatc.get()) and m == "colors", with_original=orig.get(), replace=rep, threshold=th)
+        del loglines[:]
+        if ui.get("log") is not None:
+            ui["log"].config(state="normal")
+            ui["log"].delete("1.0", "end")
+            ui["log"].config(state="disabled")
+        set_busy(True)
+        threading.Thread(target=work, args=(list(files), a, outdir.get()), daemon=True).start()
 
     def poll():
         try:
             while True:
-                s = q.get_nowait()
-                if s is None:
-                    btn.config(state="normal")
-                    log.insert("end", "Done.\n")
-                else:
-                    log.insert("end", s + "\n")
-                log.see("end")
+                msg = q.get_nowait()
+                if msg[0] == "log":
+                    log_add(msg[1], "warn" if msg[1].strip().startswith("!") else "plain")
+                elif msg[0] == "ok":
+                    log_add(msg[1], "ok")
+                    state["last"] = msg[2]
+                    ob = ui.get("open")
+                    if ob is not None and not ob.winfo_ismapped():
+                        ob.pack(anchor="w", padx=S(16), pady=(0, S(14)))
+                elif msg[0] == "err":
+                    log_add(msg[1], "err")
+                elif msg[0] == "done":
+                    log_add("Done.", "muted")
+                    set_busy(False)
         except queue.Empty:
             pass
         root.after(150, poll)
 
-    f = ttk.Frame(root, padding=12)
-    f.grid()
-    ttk.Button(f, text="Choose photo(s)...", command=pick).grid(row=0, column=0, sticky="w")
-    ttk.Label(f, textvariable=lbl).grid(row=0, column=1, columnspan=2, sticky="w", padx=8)
-    ttk.Label(f, text="What do you want:").grid(row=1, column=0, sticky="w", pady=6)
-    ttk.Combobox(f, textvariable=mode, values=[m[0] for m in modes], state="readonly", width=40).grid(row=1, column=1, columnspan=2, sticky="w")
-    ttk.Label(f, text="Colors (k):").grid(row=2, column=0, sticky="w")
-    ttk.Spinbox(f, from_=2, to=32, textvariable=kvar, width=5).grid(row=2, column=1, sticky="w")
-    ttk.Checkbutton(f, text="Flat color layers", variable=flatc).grid(row=2, column=2, sticky="w")
-    ttk.Checkbutton(f, text="Include the original photo (hidden)", variable=orig).grid(row=3, column=0, columnspan=3, sticky="w")
-    ttk.Button(f, text="Output folder...", command=pick_out).grid(row=4, column=0, sticky="w", pady=6)
-    ttk.Label(f, textvariable=outdir).grid(row=4, column=1, columnspan=2, sticky="w", padx=8)
-    ttk.Button(f, text="To replace (old logo)...", command=lambda: pick_to(oldp, "old")).grid(row=5, column=0, sticky="w")
-    ttk.Label(f, textvariable=oldp).grid(row=5, column=1, columnspan=2, sticky="w", padx=8)
-    ttk.Button(f, text="New image...", command=lambda: pick_to(newp, "new")).grid(row=6, column=0, sticky="w", pady=4)
-    ttk.Label(f, textvariable=newp).grid(row=6, column=1, columnspan=2, sticky="w", padx=8)
-    ttk.Label(f, text="Minimum similarity:").grid(row=7, column=0, sticky="w")
-    ttk.Spinbox(f, from_=0.30, to=0.95, increment=0.02, textvariable=thr, width=5, format="%.2f").grid(row=7, column=1, sticky="w")
-    ttk.Label(f, text="(only used with 'Replace logo / image')").grid(row=7, column=2, sticky="w")
-    btn = ttk.Button(f, text="Create PSD", command=go)
-    btn.grid(row=8, column=0, columnspan=3, pady=6)
-    log = tk.Text(f, width=70, height=8)
-    log.grid(row=9, column=0, columnspan=3)
+    # building blocks
+    def card(parent, title):
+        f = tk.Frame(parent, bg=T["card"], highlightthickness=1, highlightbackground=T["border"])
+        tk.Label(f, text=title.upper(), font=F(8, True), bg=T["card"], fg=T["muted"]).pack(
+            anchor="w", padx=S(16), pady=(S(14), S(6)))
+        return f
+
+    def opt_row(parent, label):
+        r = tk.Frame(parent, bg=T["card"])
+        r.pack(fill="x", pady=S(5))
+        tk.Label(r, text=label, font=F(10), bg=T["card"], fg=T["text"], anchor="w").pack(side="left")
+        return r
+
+    def ghost(parent, text, cmd):
+        return FlatButton(parent, text, cmd, bg=T["card"], fg=T["text"], hover=T["field"], font=F(9),
+                          ghost=True, padx=S(12), pady=S(5))
+
+    def refresh_photos():
+        body = ui["photos"]
+        for w in body.winfo_children():
+            w.destroy()
+        zone = tk.Frame(body, bg=T["field"], highlightthickness=1, highlightbackground=T["border"], cursor="hand2")
+        zone.pack(fill="x")
+        inner = tk.Frame(zone, bg=T["field"])
+        inner.pack(fill="x", padx=S(14), pady=S(14))
+        hit = [zone, inner]
+        thumb = None
+        if files:
+            try:
+                from PIL import ImageTk
+                im = Image.open(files[0])
+                try:
+                    im.draft("RGB", (256, 256))
+                except Exception:
+                    pass
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((S(64), S(64)))
+                thumb = ImageTk.PhotoImage(im)
+            except Exception:
+                thumb = None
+        if thumb is not None:
+            lab = tk.Label(inner, image=thumb, bg=T["field"])
+            lab.image = thumb
+            lab.pack(side="left", padx=(0, S(12)))
+            hit.append(lab)
+        txt = tk.Frame(inner, bg=T["field"])
+        txt.pack(side="left", fill="x", expand=True)
+        title = "Choose photos" if not files else (short(files[0]) if len(files) == 1 else "%d photos selected" % len(files))
+        sub = "JPG, PNG, WEBP, TIFF, BMP, PSD" if not files else "Click to change"
+        t1 = tk.Label(txt, text=title, font=F(11, True), bg=T["field"], fg=T["text"], anchor="w")
+        t2 = tk.Label(txt, text=sub, font=F(9), bg=T["field"], fg=T["muted"], anchor="w")
+        t1.pack(fill="x")
+        t2.pack(fill="x")
+        for w in hit + [txt, t1, t2]:
+            w.bind("<Button-1>", lambda e: pick())
+
+    def refresh_modes():
+        grid = ui["modes"]
+        for w in grid.winfo_children():
+            w.destroy()
+        grid.columnconfigure(0, weight=1, uniform="tile")
+        grid.columnconfigure(1, weight=1, uniform="tile")
+        for i, (key, title, desc) in enumerate(MODES):
+            sel = mode.get() == key
+            bg = T["tile_sel"] if sel else T["card"]
+            wide = i == len(MODES) - 1 and len(MODES) % 2 == 1
+            f = tk.Frame(grid, bg=bg, highlightthickness=2, cursor="hand2",
+                         highlightbackground=T["accent"] if sel else T["border"])
+            f.grid(row=i // 2, column=i % 2, columnspan=2 if wide else 1, sticky="nsew", padx=S(4), pady=S(4))
+            t = tk.Label(f, text=title, font=F(11, True), bg=bg, fg=T["text"], anchor="w")
+            d = tk.Label(f, text=desc, font=F(9), bg=bg, fg=T["muted"], anchor="w", justify="left", wraplength=S(190))
+            t.pack(fill="x", padx=S(12), pady=(S(9), 0))
+            d.pack(fill="x", padx=S(12), pady=(0, S(9)))
+            for w in (f, t, d):
+                w.bind("<Button-1>", lambda e, k=key: select(k))
+
+    def refresh_options():
+        body = ui["opts"]
+        for w in body.winfo_children():
+            w.destroy()
+        m = mode.get()
+        if m in ("colors", "all"):
+            r = opt_row(body, "Number of colors")
+            tk.Spinbox(r, from_=2, to=32, textvariable=kvar, width=4, justify="center", relief="flat",
+                       bg=T["field"], fg=T["text"], buttonbackground=T["field"], insertbackground=T["text"],
+                       highlightthickness=1, highlightbackground=T["border"], highlightcolor=T["accent"],
+                       font=F(10)).pack(side="right")
+        if m == "colors":
+            Toggle(opt_row(body, "Flat color layers"), flatc).pack(side="right")
+        if m == "replace":
+            r = opt_row(body, "Image to find")
+            ghost(r, oldname.get() and short(oldname.get(), 22) or "Choose…", lambda: pick_to(oldname, "old")).pack(side="right")
+            r = opt_row(body, "New image")
+            ghost(r, newname.get() and short(newname.get(), 22) or "Choose…", lambda: pick_to(newname, "new")).pack(side="right")
+            r = opt_row(body, "Minimum similarity")
+            val = tk.Label(r, text="%.2f" % thr.get(), font=F(10, True), bg=T["card"], fg=T["accent"])
+            val.pack(side="right")
+            tk.Scale(body, from_=0.30, to=0.95, resolution=0.01, orient="horizontal", variable=thr, showvalue=False,
+                     bg=T["card"], fg=T["text"], troughcolor=T["border"], highlightthickness=0, bd=0,
+                     sliderrelief="flat", activebackground=T["accent"], length=S(240),
+                     command=lambda v: val.config(text="%.2f" % float(v))).pack(fill="x")
+            tk.Label(body, text="Lower it if nothing is found, raise it if too much gets replaced.",
+                     font=F(9), bg=T["card"], fg=T["muted"], anchor="w", justify="left",
+                     wraplength=S(300)).pack(fill="x", pady=(S(2), S(4)))
+        if m not in ("flat", "replace"):
+            Toggle(opt_row(body, "Include original photo (hidden)"), orig).pack(side="right")
+        r = opt_row(body, "Save to")
+        ghost(r, outdir.get() and short(outdir.get(), 24) or "Same folder as photo", pick_out).pack(side="right")
+
+    # window
+    def build():
+        T.clear()
+        T.update(DARK if state["dark"] else LIGHT)
+        for w in root.winfo_children():
+            w.destroy()
+        ui.clear()
+        root.configure(bg=T["bg"])
+        st = ttk.Style()
+        try:
+            st.theme_use("clam")
+        except Exception:
+            pass
+        st.configure("Acc.Horizontal.TProgressbar", troughcolor=T["border"], background=T["accent"],
+                     bordercolor=T["bg"], lightcolor=T["accent"], darkcolor=T["accent"], thickness=S(4))
+        outer = tk.Frame(root, bg=T["bg"])
+        outer.pack(fill="both", expand=True, padx=S(24), pady=S(20))
+
+        head = tk.Frame(outer, bg=T["bg"])
+        head.pack(fill="x", pady=(0, S(16)))
+        titles = tk.Frame(head, bg=T["bg"])
+        titles.pack(side="left")
+        tk.Label(titles, text="PSD Maker", font=F(20, True), bg=T["bg"], fg=T["text"]).pack(anchor="w")
+        tk.Label(titles, text="Turn any photo into editable layers", font=F(10), bg=T["bg"], fg=T["muted"]).pack(anchor="w")
+        FlatButton(head, "Light mode" if state["dark"] else "Dark mode", toggle_theme, bg=T["card"], fg=T["text"],
+                   hover=T["border"], font=F(9), ghost=True, padx=S(12), pady=S(5)).pack(side="right")
+
+        body = tk.Frame(outer, bg=T["bg"])
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1, uniform="col")
+        body.columnconfigure(1, weight=1, uniform="col")
+        body.rowconfigure(0, weight=1)
+        left = tk.Frame(body, bg=T["bg"])
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, S(10)))
+        right = tk.Frame(body, bg=T["bg"])
+        right.grid(row=0, column=1, sticky="nsew", padx=(S(10), 0))
+
+        pc = card(left, "Photos")
+        pc.pack(fill="x", pady=(0, S(14)))
+        ui["photos"] = tk.Frame(pc, bg=T["card"])
+        ui["photos"].pack(fill="x", padx=S(16), pady=(0, S(16)))
+        refresh_photos()
+
+        mc = card(left, "What do you want?")
+        mc.pack(fill="both", expand=True)
+        ui["modes"] = tk.Frame(mc, bg=T["card"])
+        ui["modes"].pack(fill="both", expand=True, padx=S(12), pady=(0, S(12)))
+        refresh_modes()
+
+        oc = card(right, "Options")
+        oc.pack(fill="x", pady=(0, S(14)))
+        ui["opts"] = tk.Frame(oc, bg=T["card"])
+        ui["opts"].pack(fill="x", padx=S(16), pady=(0, S(14)))
+        refresh_options()
+
+        ac = card(right, "Activity")
+        ac.pack(fill="both", expand=True, pady=(0, S(14)))
+        lg = tk.Text(ac, height=6, wrap="word", relief="flat", bd=0, bg=T["field"], fg=T["text"], font=(MONO, 9),
+                     padx=S(10), pady=S(8), highlightthickness=1, highlightbackground=T["border"],
+                     insertbackground=T["text"], state="disabled")
+        lg.pack(fill="both", expand=True, padx=S(16), pady=(0, S(12)))
+        for tag, col in (("ok", T["ok"]), ("err", T["err"]), ("warn", T["warn"]), ("muted", T["muted"]), ("plain", T["text"])):
+            lg.tag_configure(tag, foreground=col)
+        ui["log"] = lg
+        for text, tag in loglines:
+            log_add(text, tag, remember=False)
+        ui["open"] = ghost(ac, "Open output folder", open_folder)
+        if state["last"]:
+            ui["open"].pack(anchor="w", padx=S(16), pady=(0, S(14)))
+
+        run = tk.Frame(right, bg=T["bg"])
+        run.pack(fill="x")
+        ui["bar"] = ttk.Progressbar(run, style="Acc.Horizontal.TProgressbar", mode="indeterminate")
+        ui["bar"].pack(fill="x", pady=(0, S(10)))
+        ui["btn"] = FlatButton(run, "Create PSD", go, bg=T["accent"], fg=T["on_accent"], hover=T["hover"],
+                               font=F(12, True), pady=S(12))
+        ui["btn"].pack(fill="x")
+        if state["busy"]:
+            set_busy(True)
+
+    build()
+    root.update_idletasks()
+    w, h = S(1000), S(720)
+    root.geometry("%dx%d+%d+%d" % (w, h, max(0, (root.winfo_screenwidth() - w) // 2), max(0, (root.winfo_screenheight() - h) // 3)))
+    root.minsize(S(900), S(640))
     poll()
     root.mainloop()
 
 
-# ----------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Photo -> editable PSD", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="Methods: flat, subject, tones, colors, edges, channels, frequency, all.\n"
