@@ -1,6 +1,6 @@
 psd maker - turn a photo into an editable .psd file (real layers, names, groups, blend modes).
 
-Double-click PSD_Maker.pyw (or run this file with no arguments) to open the window.
+Double-click psd_maker.py to open the window.
 
 Requirements:  pip install pillow numpy            (or run install_dependencies.bat)
 Optional:      opencv-python  -> subject / lines / better colors / logo replacement
