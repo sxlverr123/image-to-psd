@@ -1,101 +1,99 @@
 # PSD Maker
 
-![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python&logoColor=white)
-![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+Turn any photo into an editable `.psd` file—either as a single layer or split into real layers with names, groups, and blend modes. It can also automatically detect a logo or image inside a photo and replace it with another one.
 
-Turn any photo into an **editable `.psd`** file, either as a single layer or split into real layers (with names, groups, and blend modes). It can also **find a logo or image in a photo and replace it** with another one, automatically.
+Works with **Photoshop, GIMP, Krita, Photopea**, and any other editor that opens PSD files.
 
-Works with Photoshop, GIMP, Krita, Photopea, and anything else that opens PSD files.
+---
 
-## Files
+## Project Files
 
-| File | What it is |
+| File | Description |
 | :--- | :--- |
-| `psd_maker.py` | The tool (window + command line) |
-| `install_dependencies.bat` | Installs everything the tool needs |
-| `README.md` | This file |
+| `psd_maker.py` | Main script (supports both GUI and CLI) |
+| `install_dependencies.bat` | Installs all required packages automatically |
+| `README.md` | This documentation |
 
-## Setup (once)
+---
 
-1. Install [Python 3.8+](https://www.python.org/downloads/) (on Windows tick **"Add python.exe to PATH"**).
-2. Double-click `install_dependencies.bat` and wait until it says *All set*.
-3. Double-click `psd_maker.py`. The window opens.
+## Setup (One-Time)
 
-> [!NOTE]
-> If you skip step 2, the tool installs `pillow` and `numpy` by itself the first time it starts, but the extra features (subject, lines, logo replacement) need `opencv-python`.
+1. Install **Python 3.8+** *(on Windows, make sure to check **"Add python.exe to PATH"**)*.
+2. Double-click `install_dependencies.bat` and wait until it prints `All set`.
+3. Double-click `PSD_Maker.py` to open the application window.
 
-## Using the window
+> **Note:** If you skip step 2, the tool will automatically install `pillow` and `numpy` on first launch, though advanced features (subject extraction, line detection, and logo replacement) require `opencv-python`.
 
-1. **Choose photo(s)** — one or many.
-2. Pick **what you want**:
-   - *PSD only* — a single editable layer.
-   - *Everything* — subject + tones + colors + lines, each in its own group.
-   - Or one specific split (see below).
-3. Press **Create PSD**. The `.psd` is saved next to the photo (or in the output folder you chose).
+---
 
-### Replace a logo / image
+## Using the GUI
 
-1. Choose the scene photo(s).
-2. Mode: **Replace logo / image**.
-3. **To replace** = a photo or crop of the logo you want to change. You do not select anything inside the scene, the tool finds it.
-4. **New image** = what to put there (PNG with transparency works best).
-5. Create PSD. In the result you get a `Replacements` group; for every copy found there is a `Cleanup` layer (old logo erased) and a `New image` layer you can move, scale, or edit freely.
+The window is divided into two columns:
+* **Left column:** Select your photos and click a tile to choose the desired operation.
+* **Right column:** Adjust context-specific options, monitor the activity log, and click **Create PSD**.
 
-> [!TIP]
-> If nothing is found, lower **Minimum similarity** (try `0.5`). If it replaces things it should not, raise it.
+A preview of your first selected image appears automatically. Use the **Dark mode / Light mode** toggle (top right) to switch themes (your preference is saved). Once exported, an **Open output folder** button appears.
 
-## Split methods
+### Basic Workflow
+1. **Photos:** Click the selection box to choose one or multiple images.
+2. **Choose a mode:**
+   * **PSD only:** Exports a single editable layer.
+   * **Everything:** Combines `subject` + `tones` + `colors` + `lines`, each organized into its own group.
+   * **Specific split:** Pick any individual split method (listed below).
+3. Press **Create PSD**. A progress bar runs along the top of the button while processing. The `.psd` is saved next to the original photo (or in your chosen output directory).
 
-| Method | Layers you get |
+### Replace a Logo / Image
+1. Select your scene photo(s).
+2. Click the **Replace logo** tile.
+3. **Image to find:** Provide a photo or tight crop of the logo you want to replace *(no manual selection inside the scene is required—the tool locates it automatically)*.
+4. **New image:** Choose the replacement graphic *(a PNG with transparency works best)*.
+5. Adjust **Minimum similarity** if needed.
+6. Click **Create PSD**.
+
+The exported PSD contains a **Replacements** group. For each match found, you get a **Cleanup** layer (with the old logo erased) and a **New image** layer that you can freely move, scale, or edit.
+
+> **Tip:** If no matches are found, lower **Minimum similarity** (try `0.5`). If false positives occur, raise it.
+
+---
+
+## Split Methods
+
+| Method | Resulting Layers |
 | :--- | :--- |
-| `flat` | One layer, "Photo" |
-| `subject` | Subject cut out + Background |
-| `tones` | Shadows / Midtones / Highlights as luminosity masks |
-| `colors` | One layer per dominant color (`-k` sets how many, `2`-`32`) |
-| `edges` | Photo + a "Lines" outline layer (multiply) |
-| `channels` | Red / Green / Blue on separate layers (Screen blend) |
-| `frequency` | Color (low frequencies) + Texture (high frequencies) for retouching |
-| `all` | `subject` + `tones` + `colors` + `edges`, each in a group (only the first is visible) |
+| `flat` | Single layer named `"Photo"` |
+| `subject` | Extracted Subject + Background |
+| `tones` | `Shadows` / `Midtones` / `Highlights` as luminosity masks |
+| `colors` | One layer per dominant color (`-k` sets the count, `2–32`) |
+| `edges` | Base photo + `"Lines"` outline layer (`Multiply` blend mode) |
+| `channels` | `Red` / `Green` / `Blue` on separate layers (`Screen` blend mode) |
+| `frequency` | `Color` (low frequencies) + `Texture` (high frequencies) for retouching |
+| `all` | `subject` + `tones` + `colors` + `edges`, each in a group *(only the first group is visible by default)* |
 
-Every split (except `edges` and `all` combos) stacks back into the **exact original photo**, and a hidden "Original" layer is included at the bottom for reference (turn it off with *Include the original photo*). `channels` and `frequency` can't be combined with other methods.
+* Every split (except `edges` and `all` combinations) stacks back together to match the exact original photo.
+* A hidden **`Original`** layer is included at the bottom for reference (disable via *Include the original photo* or `--no-original`).
+* `channels` and `frequency` cannot be combined with other split methods.
 
-## Command line
+---
+
+## How to use it
 
 ```bash
-python psd_maker.py                           # opens the window
-python psd_maker.py photo.jpg                 # PSD only
+# Open the GUI
+python psd_maker.py
+
+# Single-layer PSD
+python psd_maker.py photo.jpg
+
+# Specific split method(s)
 python psd_maker.py photo.jpg -m tones
 python psd_maker.py photo.jpg -m subject,tones
+
+# Batch process with 8 dominant colors to a custom folder
 python psd_maker.py *.jpg -m colors -k 8 -o out_folder
+
+# Extract subject using a bounding box (x, y, w, h as fractions of image size)
 python psd_maker.py photo.jpg -m subject --rect 0.2,0.1,0.6,0.8
 
-# replace a logo (repeat --replace for several)
+# Replace a logo (repeat --replace for multiple logos)
 python psd_maker.py scene.jpg --replace old_logo.png new_logo.png
 python psd_maker.py scene.jpg --replace a.png b.png --replace c.png d.png --threshold 0.55
-```
-
-**Useful options:** `--flat-colors`, `--no-original`, `--raw` (no compression, maximum compatibility), `--max-side 2000` (shrink huge photos), `--stretch` and `--no-clean` (for `--replace`).
-
-## Tips
-
-- **Subject cut-out** is rough without extras. Install `rembg` (the installer asks) for clean edges, or give the area with `--rect x,y,w,h` (fractions of the image).
-- **Replacing logos** works best when the "to replace" image looks like the logo in the scene (same colors, not mostly hidden). Different sizes are fine; rotated or tilted copies are found too, as long as the logo has enough detail.
-- The cleanup uses inpainting: great on plain or smooth backgrounds, it can leave a soft patch on very busy ones. You can always paint over the `Cleanup` layer or delete it.
-- If a program refuses to open the file, create it again with `--raw`.
-- The tool never overwrites your source file; if the output name matches the input, it adds `_edited`.
-
-## Troubleshooting
-
-| Problem | Fix |
-| :--- | :--- |
-| Double-click does nothing / error box | Run `install_dependencies.bat`; make sure `psd_maker.py` is in the same folder |
-| `"tkinter missing"` | **Windows/macOS:** reinstall Python from [python.org](https://www.python.org/). **Linux:** `sudo apt install python3-tk` |
-| `"needs opencv-python"` | `pip install opencv-python` |
-| Not found when replacing | Lower the similarity (`0.45`-`0.55`) or use a cleaner crop of the logo |
-| Big photo is slow | Use `--max-side 2000` |
-
-## Limits
-
-- 8-bit RGB only; maximum `30000` px per side.
-- Photos with transparency are flattened on white.
-- Opening an existing `.psd` as input reads only its flattened picture, not its layers.
