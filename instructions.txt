@@ -1,0 +1,38 @@
+psd maker - turn a photo into an editable .psd file (real layers, names, groups, blend modes).
+
+Double-click PSD_Maker.pyw (or run this file with no arguments) to open the window.
+
+Requirements:  pip install pillow numpy            (or run install_dependencies.bat)
+Optional:      opencv-python  -> subject / lines / better colors / logo replacement
+               scikit-learn   -> faster color clustering
+               rembg          -> high-quality subject cut-out
+
+QUICK USE
+  python psd_maker.py                       -> opens the window
+  python psd_maker.py photo.jpg             -> PSD only (1 layer)
+  python psd_maker.py photo.jpg -m all      -> full split into groups
+  python psd_maker.py *.jpg -m colors -k 8  -> several photos at once
+
+METHODS (-m, can be combined with commas:  -m subject,tones)
+  flat       PSD only, one layer                              (default)
+  subject    cut-out Subject + Background
+  tones      Shadows / Midtones / Highlights (luminosity masks)
+  colors     k layers, one per dominant color (-k)
+  edges      Photo + Lines layer (outlines, multiply)
+  channels   Red / Green / Blue separated (Screen blend)
+  frequency  Color (low freq.) + Texture (high freq., Linear Light)
+  all        subject + tones + colors + edges, each in its own group
+             (only the first group is visible; switch the others on when you need them)
+Note: channels and frequency must be used on their own.
+
+REPLACE A LOGO / IMAGE (no manual selection)
+  python psd_maker.py scene.jpg --replace old_logo.png new_logo.png
+  - old_logo = a photo/crop of what you want to change: the tool finds ALL copies of it
+    in the scene by itself (different sizes, rotated or in perspective)
+  - new_logo = the image to put in its place (PNG with transparency recommended)
+  - the PSD contains: Photo + a 'Replacements' group with, for every copy found, a
+    'Cleanup' layer (old logo erased) and a 'New image' layer you can move around
+  - repeatable: --replace a.png b.png --replace c.png d.png
+  - nothing found? lower --threshold (default 0.62); too many hits? raise it
+  - --stretch fills the whole area (ignores proportions), --no-clean skips the cleanup
+  Needs opencv-python.
